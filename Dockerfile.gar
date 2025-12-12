@@ -1,0 +1,53 @@
+# Goal: produce a `mongo:7.0.24-jammy`-compatible runtime image while swapping in
+# rebuilt database-tools binaries (e.g., to ship patched tools without changing
+# the downstream runtime contract of the official image).
+
+# Use Debian 12 (bookworm) for the build stage so the repo’s platform detection
+# selects the intended build tags (notably `gssapi`, which impacts dependencies
+# and resulting binaries).
+FROM golang:1.25.5-bookworm AS builder
+
+WORKDIR /src
+
+# Install only the minimal build-time tooling required by this repo’s build
+# scripts (version metadata + distro detection) and by `gssapi` builds (cgo +
+# Kerberos headers).
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      git \
+      lsb-release \
+      gcc \
+      libc6-dev \
+      pkg-config \
+      libkrb5-dev && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY . .
+
+# Build only the database-tools binaries we intend to ship into the runtime image.
+RUN ./make build -pkgs=bsondump,mongodump,mongorestore,mongoimport,mongoexport,mongostat,mongotop,mongofiles
+
+FROM mongo:7.0.24-jammy
+
+# Overlay rebuilt tools onto the official runtime image without altering its
+# ENTRYPOINT/CMD, preserving compatibility for downstream consumers.
+COPY --from=builder /src/bin/bsondump /usr/bin/bsondump
+COPY --from=builder /src/bin/mongodump /usr/bin/mongodump
+COPY --from=builder /src/bin/mongorestore /usr/bin/mongorestore
+COPY --from=builder /src/bin/mongoimport /usr/bin/mongoimport
+COPY --from=builder /src/bin/mongoexport /usr/bin/mongoexport
+COPY --from=builder /src/bin/mongostat /usr/bin/mongostat
+COPY --from=builder /src/bin/mongotop /usr/bin/mongotop
+COPY --from=builder /src/bin/mongofiles /usr/bin/mongofiles
+
+# Fail fast during image build if any tool is missing or fails to start, rather
+# than discovering issues later in deployment.
+RUN bsondump --help >/dev/null && \
+    mongodump --help >/dev/null && \
+    mongorestore --help >/dev/null && \
+    mongoimport --help >/dev/null && \
+    mongoexport --help >/dev/null && \
+    mongostat --help >/dev/null && \
+    mongotop --help >/dev/null && \
+    mongofiles --help >/dev/null
